@@ -1,6 +1,8 @@
-import { afterEach, expect, it, vi } from "vitest";
 import { link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+
+import { afterEach, expect, it, vi } from "vitest";
+
 import { pack, unpack, digest } from "../src/archive.js";
 import { CompressionMethod } from "../src/archive.js";
 
@@ -19,9 +21,9 @@ it("round trips absolute cache paths containing spaces with the platform archive
     const compression = CompressionMethod.Zstd;
     const file = await pack(output, [cache], compression);
     expect(file).toBeDefined();
-    expect(await digest(file!)).toMatch(/^[a-f0-9]{64}$/);
+    expect(await digest(file!)).toMatch(/^[a-f0-9]{64}$/v);
     await rm(cache, { recursive: true });
-    await unpack(file!, compression);
+    await unpack(file!);
     expect(await readFile(path.join(cache, "package file.txt"), "utf8")).toBe(
       "dependency contents",
     );
@@ -61,7 +63,7 @@ it("round trips three hard links to each file outside the workspace", async () =
     const file = await pack(output, [cache], CompressionMethod.Zstd);
     expect(file).toBeDefined();
     await rm(cache, { recursive: true });
-    await unpack(file!, CompressionMethod.Zstd);
+    await unpack(file!);
     for (let index = 0; index < 4; index++) {
       for (const name of ["pnpm", "pnpx", "pnx"]) {
         const restored = await readFile(path.join(cache, String(index), name));
@@ -87,7 +89,7 @@ it.skipIf(process.platform !== "win32")(
       const file = await pack(output, [cache], CompressionMethod.Zstd);
       expect(file).toBeDefined();
       await rm(cache, { recursive: true });
-      await unpack(file!, CompressionMethod.Zstd);
+      await unpack(file!);
       expect(await readFile(path.join(cache, "tool.txt"), "utf8")).toBe("windows home cache");
     } finally {
       await rm(cache, { recursive: true, force: true });
@@ -114,7 +116,7 @@ it("honors nested exclusions without treating at-prefixed file names as tar dire
     );
     await rm(cache, { recursive: true });
     await rm(path.join(directory, "@literal"));
-    await unpack(file!, CompressionMethod.Zstd);
+    await unpack(file!);
     expect(await readFile(path.join(cache, "keep"), "utf8")).toBe("included");
     await expect(readFile(path.join(cache, "omit"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(path.join(directory, "@literal"), "utf8")).toBe("literal file");

@@ -1,13 +1,34 @@
-name: Verify bucket cache
+name: CI
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: cache-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install tools
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      - name: Check and generate ToolConfig files
+        uses: mathematic-inc/toolconfig-action@1baf7b021e8bf6f0e20737753c13af0fc93c8570 # v2026.11.0
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Run checks
+        run: hk check --all --slow --skip-step toolconfig
   verify:
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -19,23 +40,50 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - name: Install tools
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          node-version: "24"
-      - run: npm ci --ignore-scripts
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm run format:check
-      - run: npm test
-      - run: npm run build
-      - run: git diff --exit-code -- dist
-      - if: runner.os == 'Linux'
+          install_args: node
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Run tests
+        run: npm test
+      - name: Build action
+        run: npm run build
+      - name: Check that dist is current
+        run: git diff --exit-code -- dist
+      - name: Run integration tests
+        if: runner.os == 'Linux'
         run: npm run test:integration
-  post-job:
-    name: Post-job policy (${{ matrix.policy }})
+  verify-node-24:
+    name: Verify (Node 24 runtime)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      MISE_NODE_VERSION: "24"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install_args: node
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Run tests
+        run: npm test
+      - name: Run integration tests
+        run: npm run test:integration
+  check-post-job-policy:
+    name: Check post-job policy (${{ matrix.policy }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -50,26 +98,29 @@ jobs:
       AWS_REGION: us-east-1
       AWS_EC2_METADATA_DISABLED: "true"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Start disposable S3
         run: |
           docker run --detach --rm --name cache-post-test --publish 127.0.0.1:9000:9000 --tmpfs /data:rw,size=64m --env MINIO_ROOT_USER=cache-test --env MINIO_ROOT_PASSWORD=cache-test-password quay.io/thanos/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e server /data
-          for attempt in {1..30}; do
+          for _ in {1..30}; do
             if curl --fail --silent http://127.0.0.1:9000/minio/health/ready; then break; fi
             sleep 1
           done
           aws --endpoint-url http://127.0.0.1:9000 s3api create-bucket --bucket test-cache-bucket
       # Registered first so this assertion runs after the cache's post step.
-      - uses: $/.github/actions/verify-post
+      - name: Register post-job cache check
+        uses: $/.github/actions/verify-post
         with:
           bucket: test-cache-bucket
           endpoint: http://127.0.0.1:9000
           path: .post-cache
           key: post-job-test
           expected: ${{ matrix.policy != 'never' }}
-      - if: matrix.policy == 'default'
+      - name: Restore cache with default save policy
+        if: matrix.policy == 'default'
         uses: $/
         with:
           bucket: test-cache-bucket
@@ -79,7 +130,8 @@ jobs:
           path: .post-cache
           key: post-job-test
           fail-on-error: "true"
-      - if: matrix.policy != 'default'
+      - name: Restore cache with save condition
+        if: matrix.policy != 'default'
         uses: $/
         with:
           bucket: test-cache-bucket
@@ -90,13 +142,30 @@ jobs:
           key: post-job-test
           fail-on-error: "true"
           save-if: ${{ matrix.policy == 'late-outcome' && steps.later.outcome == 'failure' && steps.install.outcome == 'success' }}
-      - id: install
-        name: Populate cache after restore
+      - name: Populate cache after restore
+        id: install
         run: |
           mkdir -p .post-cache
           echo 'installed dependency' > .post-cache/tool
-      - id: later
+      - name: Set failed outcome for save condition
+        id: later
         if: matrix.policy == 'late-outcome'
-        name: Supply a later failed outcome for the post expression
         continue-on-error: true
         run: exit 1
+  required:
+    name: required
+    if: always()
+    needs: [check, verify, verify-node-24, check-post-job-policy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check job results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          if ! jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null; then
+            echo "::error::A job failed or was cancelled."
+            exit 1
+          fi

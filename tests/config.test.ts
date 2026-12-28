@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { readConfig, namespace, booleanInput, snapshotSchema } from "../src/config.js";
+
 import { CompressionMethod } from "../src/archive.js";
+import { readConfig, namespace, booleanInput, snapshotSchema } from "../src/config.js";
 import { describe as describeError, CacheError } from "../src/errors.js";
 
-function config(overrides: Record<string, string> = {}) {
+function config(overrides: Readonly<Record<string, string>> = {}) {
   const values: Record<string, string> = {
     bucket: "test-cache-bucket",
     region: "us-east-1",
@@ -11,7 +12,7 @@ function config(overrides: Record<string, string> = {}) {
     key: "pnpm/development/lock",
     ...overrides,
   };
-  return readConfig((name) => values[name] || "", {
+  return readConfig((name) => values[name] ?? "", {
     GITHUB_REPOSITORY: "owner/repository",
   });
 }
@@ -49,8 +50,35 @@ describe("cache configuration", () => {
     expect(() => config({ endpoint: "https://user:secret@example.com" })).toThrow();
     expect(() => config({ endpoint: "https://example.com?token=secret" })).toThrow();
     expect(
-      config({ endpoint: "http://127.0.0.1:9000", "force-path-style": "true" }).forcePathStyle,
+      config({ endpoint: "http://127.0.0.1:9000", "force-path-style": "true" }).tiers[0]!
+        .forcePathStyle,
     ).toBe(true);
+  });
+  it("takes static S3 credentials from an environment prefix, never with a role or GCS", () => {
+    expect(config({ "credentials-env-prefix": "RUNNER_S3" }).tiers[0]!.credentialsEnvPrefix).toBe(
+      "RUNNER_S3",
+    );
+    expect(config().tiers[0]!.credentialsEnvPrefix).toBe("");
+    expect(() => config({ "credentials-env-prefix": "RUNNER-S3" })).toThrow();
+    expect(() => config({ "credentials-env-prefix": "3RUNNER" })).toThrow();
+    expect(() =>
+      config({
+        "credentials-env-prefix": "RUNNER_S3",
+        "role-to-assume": "arn:aws:iam::123456789012:role/cache",
+      }),
+    ).toThrow();
+    expect(config({ provider: "gcs", region: "" }).tiers[0]!.provider).toBe("gcs");
+    expect(() =>
+      config({ provider: "gcs", region: "", "credentials-env-prefix": "RUNNER_S3" }),
+    ).toThrow();
+  });
+  it("defaults the connect timeout and bounds it, for S3 only", () => {
+    expect(config().tiers[0]!.connectTimeoutSeconds).toBeUndefined();
+    expect(config({ "connect-timeout-seconds": "5" }).tiers[0]!.connectTimeoutSeconds).toBe(5);
+    expect(() => config({ provider: "gcs", region: "", "connect-timeout-seconds": "5" })).toThrow();
+  });
+  it.each(["0", "301", "1.5", "NaN"])("bounds the connect timeout %s", (value) => {
+    expect(() => config({ "connect-timeout-seconds": value })).toThrow();
   });
   it("separates platforms, architectures, paths, and compression", () => {
     const c = config();
@@ -62,7 +90,7 @@ describe("cache configuration", () => {
       namespace(config({ path: "other" }), CompressionMethod.Gzip, "linux", "x64"),
     ];
     expect(new Set(values).size).toBe(values.length);
-    expect(values[0]).toMatch(/^cache\/owner\/repository\/[a-f0-9]{64}\/$/);
+    expect(values[0]).toMatch(/^cache\/owner\/repository\/[a-f0-9]{64}\/$/v);
   });
   it("keeps the storage namespace stable across exact and fallback keys", () => {
     expect(namespace(config(), CompressionMethod.Gzip)).toBe(
@@ -90,7 +118,7 @@ describe("cache configuration", () => {
     ).toThrow();
   });
   it("redacts arbitrary SDK exception messages", () => {
-    const error = new Error("https://secret:password@bucket?token=secret");
+    const error = new Error("https://secret:password@bucket?token=secret"); // kingfisher:ignore
     error.name = "AccessDenied";
     expect(describeError(error)).toBe("AccessDenied");
     expect(describeError(new CacheError("Cache digest does not match"))).toBe(
